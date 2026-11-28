@@ -1,0 +1,10 @@
+# Allow only the files needed to run the hosted app.
+*
+!/.gitignore
+!/app.py
+!/report_generator.py
+!/pivot_report.py
+!/requirements.txt
+!/VERSION
+!/.streamlit/
+!/.streamlit/config.toml

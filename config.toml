@@ -1,0 +1,17 @@
+[server]
+headless = true
+enableStaticServing = false
+
+[client]
+showErrorDetails = "none"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#215644"
+backgroundColor = "#FBF9F3"
+secondaryBackgroundColor = "#EFEEE6"
+textColor = "#20352D"
+font = "sans serif"
