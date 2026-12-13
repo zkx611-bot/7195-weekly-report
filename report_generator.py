@@ -5,6 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from itertools import chain
 from os import link
 from pathlib import Path
@@ -350,6 +351,53 @@ def _header(sheet, row: int, column: int, labels: Iterable[str]):
     sheet.row_dimensions[row].height = 22
 
 
+def _display_table(sheet, title_row, start, title, labels, widths, total_row):
+    """Format the eight presentation tables without changing their cell values."""
+    end = start + len(labels) - 1
+    sheet.merge_cells(start_row=title_row, start_column=start, end_row=title_row, end_column=end)
+    _write(sheet, title_row, start, title)
+    for column, label in enumerate(labels, start):
+        _write(sheet, title_row + 1, column, label)
+
+    center = Alignment(horizontal="center", vertical="center")
+    for row in range(title_row, total_row + 1):
+        heading = row <= title_row + 1
+        size = 22 if row == title_row else 18 if heading else 14
+        sheet.row_dimensions[row].height = 34 if row == title_row else 28 if heading else 22
+        for column in range(start, end + 1):
+            cell = sheet.cell(row, column)
+            cell.alignment = center
+            cell.font = Font(size=size, bold=heading or row == total_row,
+                             color="FFFFFF" if heading else NAVY if row == total_row else None)
+            if heading or row == total_row:
+                cell.fill = _fill(NAVY if heading else "E4EDF6")
+            if not heading:
+                cell.border = THIN_BORDER
+
+    for column, minimum in enumerate(widths, start):
+        width = minimum
+        for row in range(title_row + 1, total_row + 1):
+            cell = sheet.cell(row, column)
+            value = cell.value
+            if cell.data_type == "f" or value is None:
+                continue
+            if isinstance(value, str):
+                units = sum(2 if east_asian_width(char) in {"F", "W"} else 1 for char in value)
+                need = units * (1.65 if row == title_row + 1 else 1.28) + 2
+            else:
+                if cell.number_format == MONEY:
+                    display = f"¥{value:,.0f}"
+                elif cell.number_format == PERCENT:
+                    display = f"{value:.1%}"
+                elif cell.number_format == INTEGER:
+                    display = f"{value:,.0f}"
+                else:
+                    display = str(value)
+                need = len(display) * 1.29 + 2
+            width = max(width, need)
+        sheet.column_dimensions[get_column_letter(column)].width = min(255, width)
+
+
 def _weekly_sheet(workbook, summaries: tuple[Summary, ...], period: Optional[tuple[date, date]]):
     sheet = workbook.create_sheet("PO Weekly Report")
     sheet.sheet_view.showGridLines = False
@@ -358,26 +406,15 @@ def _weekly_sheet(workbook, summaries: tuple[Summary, ...], period: Optional[tup
         sheet.merge_cells("A1:O1")
         caption = _write(sheet, 1, 1, f"销售周报  |  {period[0].isoformat()} 至 {period[1].isoformat()}")
         caption.font = Font(size=13, bold=True, color=NAVY)
-        caption.alignment = Alignment(vertical="center")
+        caption.alignment = Alignment(horizontal="center", vertical="center")
         sheet.row_dimensions[1].height = 26
         title_row = 2
     first_detail_row = title_row + 2
     sheet.freeze_panes = f"A{first_detail_row}"
-    sheet.row_dimensions[title_row].height = 27
 
     for summary, start in zip(summaries, (1, 7, 12)):
         wtd = summary.name == "WTD"
         labels = ("SA", "数量", "金额", "OTO", "占比") if wtd else ("SA", "数量", "金额", "AUR")
-        sheet.merge_cells(start_row=title_row, start_column=start, end_row=title_row,
-                          end_column=start + len(labels) - 1)
-        title = _write(sheet, title_row, start, summary.name)
-        title.font = Font(size=14, bold=True, color="FFFFFF")
-        title.fill = _fill(NAVY)
-        title.alignment = Alignment(horizontal="center", vertical="center")
-        _header(sheet, title_row + 1, start, labels)
-        for column, width in enumerate((20, 11, 17, 15, 12)[:len(labels)], start):
-            sheet.column_dimensions[get_column_letter(column)].width = width
-
         total_row = len(summary.rows) + first_detail_row
         for row, employee_sales in enumerate(summary.rows, first_detail_row):
             _write_sales_row(sheet, row, start, employee_sales.employee.name, employee_sales.sales)
@@ -392,13 +429,8 @@ def _weekly_sheet(workbook, summaries: tuple[Summary, ...], period: Optional[tup
             _write_oto_total(sheet, first_detail_row, total_row)
         else:
             _write(sheet, total_row, start + 3, summary.total.aur, MONEY)
-        for row in range(first_detail_row, total_row + 1):
-            for column in range(start, start + len(labels)):
-                cell = sheet.cell(row, column)
-                cell.border = THIN_BORDER
-                if row == total_row:
-                    cell.font = Font(bold=True, color=NAVY)
-                    cell.fill = _fill("E4EDF6")
+        widths = (20, 8, 14, 14, 10) if wtd else (20, 8, 14, 12)
+        _display_table(sheet, title_row, start, summary.name, labels, widths, total_row)
 
     sheet.column_dimensions["F"].width = 3
     sheet.column_dimensions["K"].width = 3
@@ -420,29 +452,12 @@ def _ranking_sheet(workbook, rankings: tuple[Summary, ...], hidden_first_names: 
     sheet.title = "Sales Ranking"
     sheet.sheet_view.showGridLines = False
     sheet.freeze_panes = "A3"
-    sheet.row_dimensions[1].height = 27
-    sheet.row_dimensions[2].height = 22
-    shade = _fill("E4EDF6")
-    bold = Font(bold=True, color=NAVY)
-    alignments = ("left", "center", "right")
     last_row = 3
 
     for start in (4, 8, 12):
         sheet.column_dimensions[get_column_letter(start)].width = 3
 
     for start, summary in zip((1, 5, 9, 13), rankings):
-        sheet.merge_cells(start_row=1, start_column=start, end_row=1, end_column=start + 2)
-        for column in range(start, start + 3):
-            sheet.cell(1, column).fill = _fill(NAVY)
-        title = _write(sheet, 1, start, summary.name)
-        title.font = Font(size=14, bold=True, color="FFFFFF")
-        title.alignment = Alignment(horizontal="center", vertical="center")
-        for column, label in enumerate(("员工", "数量", "金额"), start):
-            cell = _write(sheet, 2, column, label)
-            cell.fill, cell.font = shade, bold
-            cell.alignment = Alignment(horizontal=alignments[column - start], vertical="center")
-
-        widths = [12, 8, 13]
         entries = [(entry.employee.name, entry.sales) for entry in summary.rows
                    if _show_in_ranking(entry.employee.name, hidden_first_names)]
         entries.append(("总计", summary.total))
@@ -450,23 +465,49 @@ def _ranking_sheet(workbook, rankings: tuple[Summary, ...], hidden_first_names: 
         for row, (name, sales) in enumerate(entries, 3):
             _write_sales_row(sheet, row, start, name, sales)
             sheet.cell(row, start + 1).number_format = INTEGER
-            name_width = sum(2 if east_asian_width(char) in {"F", "W"} else 1 for char in name)
-            widths[0] = max(widths[0], name_width + 4)
-            widths[1] = max(widths[1], len(f"{sales.quantity:,.0f}") + 3)
-            widths[2] = max(widths[2], len(f"¥{sales.amount:,.0f}") + 4)
-            for offset, alignment in enumerate(alignments):
-                cell = sheet.cell(row, start + offset)
-                cell.alignment = Alignment(horizontal=alignment, vertical="center")
-                cell.border = THIN_BORDER
-                if row == len(entries) + 2:
-                    cell.fill, cell.font = shade, bold
-        for column, width in enumerate(widths, start):
-            sheet.column_dimensions[get_column_letter(column)].width = min(255, width)
+        _display_table(sheet, 1, start, summary.name, ("员工", "数量", "金额"),
+                       (20, 8, 14), len(entries) + 2)
 
     sheet.sheet_properties.pageSetUpPr.fitToPage = True
     sheet.page_setup.orientation = sheet.ORIENTATION_LANDSCAPE
     sheet.page_setup.fitToWidth = sheet.page_setup.fitToHeight = 1
     sheet.print_area = f"A1:O{last_row}"
+
+
+def _lux_sheet(workbook, rankings: tuple[Summary, ...], hidden_first_names: frozenset[str]):
+    sheet = workbook.create_sheet("Lux Ranking")
+    sheet.sheet_view.showGridLines = False
+    sheet.freeze_panes = "C3"
+    cl, pl, _, total = rankings
+    cl_by_employee = {entry.employee: entry.sales.amount for entry in cl.rows}
+    pl_by_employee = {entry.employee: entry.sales.amount for entry in pl.rows}
+    rows = []
+    for entry in total.rows:
+        employee = entry.employee
+        if _show_in_ranking(employee.name, hidden_first_names):
+            cl_amount, pl_amount = cl_by_employee[employee], pl_by_employee[employee]
+            combined = cl_amount + pl_amount
+            amount = entry.sales.amount
+            proportion = Fraction(combined) / Fraction(amount) if amount else Fraction(0)
+            rows.append((employee, cl_amount, pl_amount, combined, amount, proportion))
+
+    for row, (employee, cl_amount, pl_amount, combined, amount, proportion) in enumerate(rows, 3):
+        _write(sheet, row, 1, row - 2, INTEGER)
+        _write(sheet, row, 2, employee.name)
+        for column, value in enumerate((cl_amount, pl_amount, combined, amount), 3):
+            _write(sheet, row, column, value, MONEY)
+        _write(sheet, row, 7, float(proportion), PERCENT)
+
+    total_row = len(rows) + 3
+    combined = cl.total.amount + pl.total.amount
+    _write(sheet, total_row, 2, "总计")
+    for column, value in enumerate((cl.total.amount, pl.total.amount, combined, total.total.amount), 3):
+        _write(sheet, total_row, column, value, MONEY)
+    proportion = combined / total.total.amount if total.total.amount else Decimal(0)
+    _write(sheet, total_row, 7, proportion, PERCENT)
+    _display_table(sheet, 1, 1, "Luxury 销售贡献排名表",
+                   ("排名", "员工", "CL", "PL", "CL+PL", "TOTAL", "占比"),
+                   (9, 20, 11, 11, 12, 12, 10), total_row)
 
 
 def _write_oto_total(sheet, first_detail_row: int, total_row: int):
@@ -481,7 +522,9 @@ def _write_oto_total(sheet, first_detail_row: int, total_row: int):
     note_row = total_row + 1
     sheet.merge_cells(start_row=note_row, start_column=1, end_row=note_row, end_column=5)
     note = sheet.cell(note_row, 1, f'=IF(COUNT({amounts})<ROWS({amounts}),"OTO 数据尚未填写完整","")')
-    note.font = Font(color="9C5700", italic=True)
+    note.font = Font(size=14, color="9C5700", italic=True)
+    note.alignment = Alignment(horizontal="center", vertical="center")
+    sheet.row_dimensions[note_row].height = 22
     sheet.conditional_formatting.add(
         f"E{first_detail_row}:E{last}",
         FormulaRule(formula=[f"AND(ISNUMBER(E{first_detail_row}),E{first_detail_row}<10%)"],
@@ -637,6 +680,7 @@ def build_workbook(report: RawReport, exclude_employee_ids: Iterable[str] = (),
     workbook.calculation.calcMode = "auto"
     workbook.calculation.fullCalcOnLoad = True
     _ranking_sheet(workbook, rankings, ranking_hidden_first_names)
+    _lux_sheet(workbook, rankings, ranking_hidden_first_names)
     _weekly_sheet(workbook, summaries, period)
     pivot_sheet = workbook.create_sheet("Pivot Table")
     source = _cleaned_sheet(workbook, report, excluded)
